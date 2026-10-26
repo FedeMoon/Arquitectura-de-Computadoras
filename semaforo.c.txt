@@ -1,0 +1,161 @@
+/*PROYECTO 2:
+    Imaginemos un crucero, con dos semaforos para autos y uno para peatones.
+    Tres semaforos V0, V1, V2, dos funcionan igual (V0 y V1), estos tienen dos leds uno verde y uno rojo, 
+    el otro solo un azul. Hay 6 estados posibles:
+        S0: V0=Verde, V1=Rojo, V2=Apagado
+        S1: V0=Parpadeando, V1=Rojo, V2=Apagado
+        S2: V0=Rojo, V1=Verde, V2=Apagado
+        S3: V0=Rojo, V1=Parpadeando, V2=Apagado
+        S4: V0=Rojo, V1=Rojo, V2=Apagado
+        S5: V0=Rojo, V1=Rojo, V2=Encendido
+    Este ultimo estado depende de un switch, al llegar a S4 se comprueba el estado del switch,
+    si esta encendido ocurre S5 y si esta apagado regresa a S0.
+    Esto se debe guardar en la memoria flash y a pesar de agregar estados en codigo debe funcionar igual.
+    La velocidad de cambio esta dada por un dipswich de 8 bits, el cual se enmascarara y utilizaremos solo 2 de ellos.
+    Tabla de estados:
+        00 = Sistema Apagado
+        01 = 1s "Normal"
+        10 = 2s "Baja concurrencia"
+        11 = 500ms "Hora pico"
+    Esta velocidad se divide entre cambios de color no entre cambios de estado.
+    Ejemplo: 01
+    Entre S0 y S2 pasa 1s, entre S2 y S4 pasa 1s.
+    Ese segundo se divide entre S0 y S1 con un respectivo velocidad/2.
+    La tabla de estados así como las respectivas tablas de salidas deben estar almacenadas en la memoria Flash del micro
+    controlador.
+    Tabla de transicion:
+        S0 -> S1
+        S1 -> S2
+        S2 -> S3
+        S3 -> S4
+        S4 -> S5
+        S5 -> S0
+    Tabla de salidas:
+        S0: V0=Verde, V1=Rojo, V2=Apagado
+        S1: V0=Parpadeando, V1=Rojo, V2=Apagado
+        S2: V0=Rojo, V1=Verde, V2=Apagado
+        S3: V0=Rojo, V1=Parpadeando, V2=Apagado
+        S4: V0=Rojo, V1=Rojo, V2=Apagado
+        S5: V0=Rojo, V1=Rojo, V2=Encendido
+    Se requiere consultar las tablas almacenadas en 
+    Si se requiriera modificar el comportamiento del semáforo, debe depender únicamente de los valores de esas tablas. Las
+    respectivas salidas del semáforo como del cruce peatonal deben ser LEDs. La solicitud de cruce debe realizarse a través
+    del DIP switch.
+    El modo de los semáforos puede ser seleccionado a través de DIP switch, así como las velocidades almacenadas en la
+    Flash.
+    El parpadeo de la luz de atención debe durar en total (incluyendo encendidos y apagados) lo especificado por el modo
+    de funcionamiento.
+*/
+
+/*Implementacion personal:
+    Usando un dip swich con entradas PB1-PB5 y PC0-PC2; utilizando como entradas PD0-PD4.
+    Del dipswich usaremos el pin PC2 para el cruce peatonal, y los pines PB1 y PB2 para las velocidades.
+    El pin PD4 es el paso al peaton, PD3 y PD1 son avance, PD2 y PD0 son detenerse.
+    
+*/
+
+#include <avr/io.h>
+#include <avr/pgmspace.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define DIP_VELOCIDAD_0   PB1
+#define DIP_VELOCIDAD_1   PB2
+#define DIP_CRUCE         PC2
+
+#define LED_AVANCE_V0     PD0
+#define LED_ROJO_V0       PD1
+#define LED_PEATON        PD2
+#define LED_AVANCE_V1     PD3
+#define LED_ROJO_V1       PD4
+
+#define LEDS 0x1F;
+
+const enum estados {
+    S0, S1, S2, S3, S4, S5
+};
+
+const enum leds {
+    APAGADO,
+    ROJO,
+    VERDE,
+    PARPADEANDO,
+    AZUL
+};
+
+/*const uint8_t tablaCambios[6][3] PROGMEM = {
+    {S0, S1, S1},
+    {S1, S2, S2},
+    {S2, S3, S3},
+    {S3, S4, S4},
+    {S4, S0, S5},
+    {S5, S0, S0}
+};*/
+
+const uint8_t tablaSalidas[6][8] PROGMEM = {
+    {0b00001100}, // S0: Verde (01), Rojo (10), Rojo (0)
+    {0b00001100}, // S1: Atencion (01), rojo (10), rojo (0)
+    {0b00010010}, // S2:  Rojo (10), Verde (01), Rojo (0) 
+    {0b00010010}, // S3: Rojo (10), Atencion (01), Rojo (0)
+    {0b00010100}, // S4: Rojo (10), Rojo (10), Rojo (0)
+    {0b00010101} // S5: Rojo (10), Rojo (10), Verde (1)   
+};
+
+cont uint16_t velocidades [] PROGMEM {
+    1000, // normal
+    500, // hora pico
+    2000 // bajo trafico
+};
+
+const uint8_t tablaTransiciones [6][2] PROGMEM {
+    {1, 1}, // S0 avanza a S1
+    {2, 2}, // S1 avanza a S2
+    {3, 3}, // S2 avanza a S3
+    {0, 4}, // S3 avanza a S4
+    {5, 5}, // S4 avanza a S5
+    {0, 0} // Regresa a S0 
+};
+
+void retardo(uint16_t t){
+    while (t--) delay_ms(1);
+}
+
+int main(void){
+    // Pines de los leds como salidas
+    DDRD |= 0x1F;
+
+    // Pines de DIP como entradas con pull-up
+    DDRB &= ~ 0x02;
+    PORTB |= 0x02;
+
+    DDRC &= ~ 0x01;
+    PORTC |= 0x01;
+
+    uint8_t dip;
+    uint8_t dip_peaton;
+    
+    uint16_t tiempo;
+
+    bool peaton_activo = false;
+    int estado_actual = 0;
+    int tiempo_base = 0;
+
+    while (true){
+        dip = ((~PINB & 0x06) >> 1) | ((~PINC & 0x04) << 2);
+    
+        //dip_peaton = ((~PINC & 0x04) >> 2);
+
+        if (((~PINC & 0x04) >> 2) & 0x01){
+            peaton_activo = true;
+        }
+        
+        uint8_t patron_leds = pgm_read_byte(&tablasSalidas[estado_actual]);
+        uint16_t tiempo_base = pgm_read_word(&velocidad[tiempo_base]);
+
+        if (estado actual == pgm_read_byte(&s1))
+        
+
+    }
+        
+    return 0;
+}
